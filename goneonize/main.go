@@ -34,6 +34,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
+	waWa6 "go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -814,6 +815,12 @@ func Neonize(db *C.char, id *C.char, JIDByte *C.uchar, JIDSize C.int, newDevice 
 		return C.CString(err_device.Error())
 	}
 	proto.Merge(store.DeviceProps, &deviceProps)
+
+	// Must run before the client is built: whatsmeow clones
+	// store.BaseClientPayload into both the registration and the login
+	// payload, and the platform is the only field naming the device class.
+	applyPhoneIdentity()
+
 	clientLog := utils.NewLogger("Client", C.GoString(logLevel), utils.Callback(logCb))
 	client := whatsmeow.NewClient(deviceStore, clientLog)
 	setClient(uuid, client)
@@ -4160,6 +4167,33 @@ func lookupClient(id string) (*whatsmeow.Client, bool) {
 	defer sessionsLock.RUnlock()
 	c, ok := clients[id]
 	return c, ok
+}
+
+// applyPhoneIdentity presents this companion as an Android phone instead of
+// WhatsApp Web. whatsmeow hardcodes UserAgent.Platform = WEB in the mutable
+// store.BaseClientPayload, which both payloads are cloned from, so changing it
+// before the client is built changes what the server sees at login.
+//
+// Opt-in only (NEONIZE_UA_PLATFORM=android), and WebInfo is cleared too: an
+// Android platform with a WEB_BROWSER sub-platform describes a device that
+// does not exist and can be refused at login.
+func applyPhoneIdentity() {
+	if store.BaseClientPayload == nil || store.BaseClientPayload.UserAgent == nil {
+		return
+	}
+
+	if strings.ToLower(strings.TrimSpace(os.Getenv("NEONIZE_UA_PLATFORM"))) != "android" {
+		return
+	}
+
+	userAgent := store.BaseClientPayload.UserAgent
+	userAgent.Platform = waWa6.ClientPayload_UserAgent_ANDROID.Enum()
+	userAgent.Device = proto.String("Pixel 7")
+	userAgent.Manufacturer = proto.String("Google")
+	userAgent.OsVersion = proto.String("14")
+	userAgent.OsBuildNumber = proto.String("14")
+
+	store.BaseClientPayload.WebInfo = nil
 }
 
 func setClient(id string, c *whatsmeow.Client) {

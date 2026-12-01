@@ -41,18 +41,34 @@ jobs:
       - name: Install deps
         run: uv sync --dev
 
-      - name: Build (amd64, native; also regenerates the proto bindings)
+      - name: Build (amd64, native)
+        # NOT `tools.update_proto`: that deletes goneonize/defproto and replaces
+        # it with whatsmeow HEAD, so the build would compile against protos
+        # newer than the pinned whatsmeow, and it needs the GitHub API to run.
+        # defproto is committed; the build needs only protoc and its plugins.
         run: |
           mkdir -p LIBS
           export CGO_ENABLED=1
-          uv run -m tools.update_proto
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          protoc --version
+          which protoc-gen-go
           uv run -m tools.goneonize
           mv neonize/*.so LIBS/
+
+      - name: defproto was not re-vendored
+        run: |
+          changed=$(git status --porcelain goneonize/defproto | grep -c "\.proto$" || true)
+          if [ "$changed" != "0" ]; then
+            echo "::error::goneonize/defproto changed during the build"
+            git status --porcelain goneonize/defproto
+            exit 1
+          fi
 
       - name: Build (arm64, cross)
         run: |
           export CGO_ENABLED=1 GOOS=linux GOARCH=arm64
           export CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-cpp
+          export PATH="$PATH:$(go env GOPATH)/bin"
           uv run -m tools.goneonize
           mv neonize/*.so LIBS/
 
